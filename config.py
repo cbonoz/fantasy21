@@ -360,8 +360,8 @@ ALLOW_PLAYERS = [
 
 # These lists are generally ad-hoc and can be ignored by AI updates generally
 BANNED_CLASSIC = [
-    'Jaxon Smith-Njigba', 'Joe Burrow',
-    'DeMario Douglas',  'Brenton Strange', 'Brian Thomas Jr.'
+    'Jaxon Smith-Njigba',  "Ja'Marr Chase", "Christian McCaffrey", "Chuba Hubbard",
+    'DeMario Douglas',  'Brenton Strange', 'Minnesota Vikings'
 ]
 
 BANNED_SINGLE = [
