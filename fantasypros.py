@@ -63,6 +63,22 @@ def _status_cache_path(week):
     return f"{config.CACHE_FOLDER}/fantasypros_week_{week}.status.json"
 
 
+def _load_cache(cache_file):
+    """Load a JSON projection cache, treating missing/corrupt data as a miss."""
+    if not os.path.isfile(cache_file):
+        return None, None
+    try:
+        with open(cache_file) as f:
+            cached = json.load(f)
+        if not isinstance(cached, list):
+            raise ValueError('unexpected cache payload')
+        return cached, time.time() - os.path.getmtime(cache_file)
+    except (OSError, ValueError) as exc:
+        print(f'fantasypros cache unreadable ({exc}); refreshing',
+              os.path.basename(cache_file))
+        return None, None
+
+
 def _save_projection_status(week, status, source_week, detail, method='html',
                             api_fallback=False):
     global LAST_PROJECTION_STATUS
@@ -79,8 +95,11 @@ def _save_projection_status(week, status, source_week, detail, method='html',
         # so the next run reuses the fallback cache instead of spending another
         # API attempt and another scrape immediately.
         LAST_PROJECTION_STATUS['api_fallback'] = True
-    with open(_status_cache_path(week), 'w') as f:
-        json.dump(LAST_PROJECTION_STATUS, f)
+    def _write_status(path):
+        with open(path, 'w') as f:
+            json.dump(LAST_PROJECTION_STATUS, f)
+
+    config.atomic_write(_status_cache_path(week), _write_status)
     return LAST_PROJECTION_STATUS
 
 
@@ -461,9 +480,8 @@ def get_projections(week):
     if config.FANTASYPROS_USE_API:
         api_key = os.environ.get('FANTASYPROS_API_KEY', '').strip()
     force_refresh = os.environ.get('FANTASYPROS_FORCE_REFRESH', '').strip().lower() in ('1', 'true', 'yes')
-    if os.path.isfile(cache_file):
-        with open(cache_file) as f:
-            cached = json.load(f)
+    cached, cache_age = _load_cache(cache_file)
+    if cached is not None:
         cached_status = _fresh_cached_status(week, cache_file, cached)
         api_cache_mismatch = (
             bool(api_key) and cached_status
@@ -480,13 +498,16 @@ def get_projections(week):
                   cached_status.get('detail'))
             return cached
         # The short TTL only exists to pick up fairly fresh consensus updates.
-        # A current-week cache with real rows is good enough to avoid another
-        # scrape, which is the resilient choice against bot throttling.
+        # A substantial current-week cache is reused to avoid bot throttling,
+        # but only within FANTASYPROS_MAX_REUSE_HOURS so a Thursday scrape
+        # cannot keep serving a Sunday slate.
+        reuse_ceiling = config.FANTASYPROS_MAX_REUSE_HOURS * 60 * 60
         if (config.FANTASYPROS_REUSE_CURRENT_WEEK_CACHE
                 and cached
                 and not force_refresh
                 and not api_cache_mismatch
-                and len(cached) >= config.FANTASYPROS_MIN_CACHED_ENTRIES):
+                and len(cached) >= config.FANTASYPROS_MIN_CACHED_ENTRIES
+                and (reuse_ceiling <= 0 or cache_age < reuse_ceiling)):
             status = dict(cached_status or {
                 'status': 'ok',
                 'requested_week': week,
@@ -570,8 +591,11 @@ def get_projections(week):
         # Keep partial current-week rows too. A degraded cache remains
         # distinguishable by its sidecar, but can still contribute projections
         # on subsequent runs instead of being mistaken for an empty scrape.
-        with open(cache_file, 'w') as f:
-            json.dump(entries, f)
+        def _write_entries(path):
+            with open(path, 'w') as f:
+                json.dump(entries, f)
+
+        config.atomic_write(cache_file, _write_entries)
         if not fetch_diagnostics:
             detail = 'current-week fetch'
             _save_projection_status(
@@ -608,8 +632,11 @@ def get_projections(week):
         prev_file = _cache_path(week - 1)
         if os.path.isfile(prev_file):
             previous_week_available = True
-    with open(cache_file, 'w') as f:
-        json.dump([], f)
+    def _write_empty(path):
+        with open(path, 'w') as f:
+            json.dump([], f)
+
+    config.atomic_write(cache_file, _write_empty)
     diagnostic_summary = _summarize_fetch_diagnostics(
         fetch_diagnostics, body_diagnostic
     )

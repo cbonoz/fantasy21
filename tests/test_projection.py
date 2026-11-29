@@ -92,12 +92,33 @@ class TestPrecipitationFactor:
         assert calculate_precipitation_factor(43, 'WR') == pytest.approx(0.98)
 
     def test_kicker_and_defense_precip_stay_modest(self):
-        # A forecast chance is not rain intensity; the combined cap handles the
+        # A forecast chance alone stays modest; the combined cap handles the
         # correlated wind/precip product.
         assert calculate_precipitation_factor(80, 'K') == pytest.approx(0.94)
         assert calculate_precipitation_factor(80, 'D') == pytest.approx(1.02)
         assert calculate_precipitation_factor(43, 'K') == 1.0
         assert calculate_precipitation_factor(43, 'D') == 1.0
+
+    def test_condition_intensity_scales_beyond_the_chance(self):
+        # The live feed labels 69% rain as "Rain"; keep the old 0.96 there.
+        assert calculate_precipitation_factor(69, 'QB', 'Rain') == pytest.approx(0.96)
+        # The same chance during a thunderstorm is a deeper penalty.
+        assert calculate_precipitation_factor(69, 'QB', 'Thunderstorm') == pytest.approx(0.936)
+        assert calculate_precipitation_factor(85, 'QB', 'Heavy Rain') == pytest.approx(0.888)
+
+    def test_missing_or_clear_condition_falls_back_sanely(self):
+        # No condition preserves the chance-only behavior.
+        assert calculate_precipitation_factor(80, 'QB') == pytest.approx(0.92)
+        assert calculate_precipitation_factor(80, 'QB', None) == pytest.approx(0.92)
+        assert calculate_precipitation_factor(80, 'QB', float('nan')) == pytest.approx(0.92)
+        # An explicit clear sky overrides a stray percentage, while clouds
+        # stay neutral so a high chance still drives the penalty.
+        assert calculate_precipitation_factor(80, 'QB', 'Clear') == 1.0
+        assert calculate_precipitation_factor(80, 'QB', 'Mostly Cloudy') == pytest.approx(0.92)
+
+    def test_intensity_effect_is_capped(self):
+        # 0.08 * 1.6 would be 0.128; the QB precip cap holds it at 0.12.
+        assert calculate_precipitation_factor(100, 'QB', 'Thunderstorm') == pytest.approx(0.88)
 
 
 class TestCombinedWeatherFactor:
@@ -126,6 +147,24 @@ class TestCombinedWeatherFactor:
                 == pytest.approx(calculate_wind_factor(21, 'K')
                                  * calculate_temperature_factor(35, 'K')
                                  * calculate_precipitation_factor(84, 'K')))
+
+    def test_condition_scales_the_combined_factor(self):
+        rain = combined_weather_factor(15, 45, 85, 'QB', None, condition='Rain')
+        storm = combined_weather_factor(15, 45, 85, 'QB', None, condition='Thunderstorm')
+        assert storm < rain
+        assert storm / rain == pytest.approx(0.88 / 0.92)
+
+    def test_plain_rain_keeps_the_live_burrow_factor(self):
+        # Saints@Bengals week 12: 50 F, 11 mph, 69% "Rain" -> 0.922.
+        assert (combined_weather_factor(11, 50, 69, 'QB', 0.18, condition='Rain')
+                == pytest.approx(0.922, abs=0.001))
+
+    def test_qb_cap_bounds_a_severe_compounded_penalty(self):
+        uncapped = combined_weather_factor(15, 45, 85, 'QB', None, condition='Thunderstorm')
+        capped = combined_weather_factor(15, 45, 85, 'QB', 0.18, condition='Thunderstorm')
+        assert uncapped < 0.82
+        assert capped == pytest.approx(0.82)
+        assert capped > uncapped
 
 
 class TestComputeTeamTotals:

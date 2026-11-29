@@ -26,9 +26,17 @@ def get_projections(week, season=None):
     season = season or int(config.SEASON_START.split('/')[-1])
     cache_file = f"{config.CACHE_FOLDER}/sleeper_week_{week}.json"
     if _cache_is_fresh(cache_file):
-        print('return cached data', f"sleeper week {week}")
-        with open(cache_file) as f:
-            return json.load(f)
+        try:
+            with open(cache_file) as f:
+                payload = json.load(f)
+            if not isinstance(payload, list):
+                raise ValueError('unexpected cached payload')
+        except (OSError, ValueError) as exc:
+            print(f'cached sleeper data unreadable ({exc}); refreshing',
+                  f"sleeper week {week}")
+        else:
+            print('return cached data', f"sleeper week {week}")
+            return payload
     if os.path.isfile(cache_file):
         print('stale cache; refreshing', f"sleeper week {week}")
 
@@ -37,17 +45,29 @@ def get_projections(week, season=None):
            "&position[]=TE&position[]=K&position[]=DEF")
     print('fetching data', url)
     try:
-        data = requests.get(url, timeout=60).json()
+        response = requests.get(url, timeout=60)
+        response.raise_for_status()
+        data = response.json()
+        if not isinstance(data, list):
+            raise ValueError('unexpected Sleeper projections payload')
     except Exception as exc:
         # Keep the last good snapshot instead of dropping the source entirely
         # on a transient API failure.
         if os.path.isfile(cache_file):
-            print(f'sleeper refresh failed ({exc}); using stale cache')
-            with open(cache_file) as f:
-                return json.load(f)
+            try:
+                with open(cache_file) as f:
+                    payload = json.load(f)
+            except (OSError, ValueError):
+                pass
+            else:
+                print(f'sleeper refresh failed ({exc}); using stale cache')
+                return payload
         raise
-    with open(cache_file, 'w') as f:
-        json.dump(data, f)
+    def _write_cache(path):
+        with open(path, 'w') as f:
+            json.dump(data, f)
+
+    config.atomic_write(cache_file, _write_cache)
     return data
 
 

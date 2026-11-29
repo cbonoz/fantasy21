@@ -1,6 +1,10 @@
+import os
+import time
+
 import pytest
 import pandas as pd
 
+import weather
 from weather import (
     _action_network_weather_records,
     _merge_weather_forecasts,
@@ -86,6 +90,23 @@ class TestWeatherParsing:
         assert weather.iloc[0]['precipitation_chance'] == 60
         assert weather.iloc[0]['wind_speed'] == 10
 
+    def test_preserves_rain_and_snow_intensity_modifiers(self):
+        cases = {
+            'Heavy Rain': 'Heavy Rain',
+            'Light Rain': 'Light Rain',
+            'Thunderstorm': 'Thunderstorm',
+            'Heavy Snow': 'Heavy Snow',
+            'Drizzle': 'Drizzle',
+        }
+        for text, expected in cases.items():
+            html = (
+                '<div class="game-box">'
+                f'Bills @ Jets 80% 45 °F {text} 15 mph east'
+                '</div>'
+            )
+            weather = parse_weather_data(html)
+            assert weather.iloc[0]['condition'] == expected
+
     def test_hourly_forecast_overrides_matching_row_without_changing_venue(self):
         primary = pd.DataFrame([{
             'away_team': 'Washington', 'home_team': 'Giants',
@@ -104,3 +125,59 @@ class TestWeatherParsing:
         assert merged['home_team'] == 'Giants'
         assert merged['condition'] == 'Rain'
         assert merged['precipitation_chance'] == 60
+
+
+class TestWeatherCache:
+    def test_fresh_cache_is_returned_without_fetch(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(weather.config, 'CACHE_FOLDER', str(tmp_path))
+        pd.DataFrame([{'away_team': 'A', 'home_team': 'B'}]).to_csv(
+            f"{tmp_path}/weather_week12.csv", index=False)
+
+        def fail_fetch(*args, **kwargs):
+            raise AssertionError('fresh cache should not refetch')
+
+        monkeypatch.setattr(weather.requests, 'get', fail_fetch)
+
+        result = weather.get_nfl_weather(12)
+        assert len(result) == 1
+
+    def test_stale_cache_is_used_when_refresh_fails(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(weather.config, 'CACHE_FOLDER', str(tmp_path))
+        path = f"{tmp_path}/weather_week12.csv"
+        pd.DataFrame([{'away_team': 'A', 'home_team': 'B'}]).to_csv(
+            path, index=False)
+        old = time.time() - 60 * 60
+        os.utime(path, (old, old))
+
+        def fail_fetch(*args, **kwargs):
+            raise weather.requests.RequestException('network down')
+
+        monkeypatch.setattr(weather.requests, 'get', fail_fetch)
+        monkeypatch.setattr(
+            weather, 'get_weather_from_action_network', lambda: pd.DataFrame()
+        )
+
+        result = weather.get_nfl_weather(12)
+        assert len(result) == 1
+        assert result.iloc[0]['away_team'] == 'A'
+
+    def test_corrupt_cache_triggers_a_refresh(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(weather.config, 'CACHE_FOLDER', str(tmp_path))
+        path = f"{tmp_path}/weather_week12.csv"
+        open(path, 'w').close()  # empty file => pandas EmptyDataError
+
+        class Resp:
+            text = ('<div class="game-box">'
+                    'Bills @ Jets 10% 50 °F Clear 5 mph east</div>')
+
+            def raise_for_status(self):
+                pass
+
+        monkeypatch.setattr(weather.requests, 'get', lambda *a, **k: Resp())
+        monkeypatch.setattr(
+            weather, 'get_weather_from_action_network', lambda: pd.DataFrame()
+        )
+
+        result = weather.get_nfl_weather(12)
+        assert len(result) == 1
+        assert result.iloc[0]['home_team'] == 'Jets'

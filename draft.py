@@ -954,11 +954,13 @@ if not weather_df.empty:
         wind = game.get('wind_speed')
         temp = game.get('temperature')
         precip = game.get('precipitation_chance')
+        condition = game.get('condition')
         for team in (away, home):
             for pos in ALL_POSITIONS:
                 combined_factor = combined_weather_factor(
                     wind, temp, precip, pos,
                     config.WEATHER_MAX_ADJUSTMENT.get(pos),
+                    condition=condition,
                 )
                 weather_factor_map[(team, pos)] = combined_factor
 

@@ -444,7 +444,8 @@ class TestCurrentWeekCacheReuse:
         path = f"{tmp_path}/fantasypros_week_12.json"
         with open(path, 'w') as f:
             json.dump(entries, f)
-        old = time.time() - 48 * 60 * 60
+        # Past the 6h source TTL but inside FANTASYPROS_MAX_REUSE_HOURS.
+        old = time.time() - 8 * 60 * 60
         os.utime(path, (old, old))
 
         def fail_fetch(*args, **kwargs):
@@ -455,6 +456,32 @@ class TestCurrentWeekCacheReuse:
         assert get_projections(12) == entries
         status = fantasypros.get_projection_source_status()
         assert 'reused current-week cache' in status['detail']
+
+    def test_substantial_cache_past_reuse_ceiling_is_refreshed(self, tmp_path, monkeypatch):
+        fantasypros.config.CACHE_FOLDER = str(tmp_path)
+        entries = self._entries(40)
+        path = f"{tmp_path}/fantasypros_week_12.json"
+        with open(path, 'w') as f:
+            json.dump(entries, f)
+        old = time.time() - (fantasypros.config.FANTASYPROS_MAX_REUSE_HOURS + 1) * 60 * 60
+        os.utime(path, (old, old))
+
+        class Resp:
+            status_code = 503
+            text = ''
+            headers = {'Content-Type': 'text/html'}
+            url = 'https://www.fantasypros.com/nfl/projections/test.php'
+
+        calls = []
+        monkeypatch.setattr(
+            fantasypros.requests, 'get', lambda *a, **k: calls.append(1) or Resp()
+        )
+
+        result = get_projections(12)
+
+        assert calls, 'a substantial cache past the reuse ceiling should refresh'
+        # The failed refresh still falls back to the stale current-week rows.
+        assert result == entries
 
     def test_thin_expired_cache_is_refreshed(self, tmp_path, monkeypatch):
         fantasypros.config.CACHE_FOLDER = str(tmp_path)
@@ -528,3 +555,26 @@ class TestApiDisabledByDefault:
         get_projections(9)
 
         assert fantasypros.get_projection_source_status()['method'] == 'html'
+
+
+class TestCorruptCache:
+    def test_corrupt_cache_triggers_a_refresh(self, tmp_path, monkeypatch):
+        fantasypros.config.CACHE_FOLDER = str(tmp_path)
+        path = f"{tmp_path}/fantasypros_week_12.json"
+        with open(path, 'w') as f:
+            f.write('{not valid json')
+
+        class Resp:
+            status_code = 200
+            text = ''
+            url = 'https://www.fantasypros.com/nfl/projections/test.php'
+            headers = {'Content-Type': 'text/html'}
+
+        calls = []
+        monkeypatch.setattr(
+            fantasypros.requests, 'get', lambda *a, **k: calls.append(1) or Resp()
+        )
+
+        get_projections(12)
+
+        assert calls, 'a corrupt cache should trigger a refresh'

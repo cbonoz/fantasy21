@@ -168,11 +168,32 @@ def extract_weather_from_text(text):
             weather['wind_direction'] = direction
             break
 
-    # Weather condition (e.g., "Clear", "Chance Rain", "Showersair", etc.)
-    condition_keywords = ['clear', 'cloud', 'rain', 'snow', 'thunderstorm', 'wind', 'fog', 'drizzle', 'shower']
-    for keyword in condition_keywords:
-        if keyword.lower() in text.lower():
-            weather['condition'] = keyword.capitalize()
+    # Weather condition (e.g., "Clear", "Chance Rain", "Heavy Rain"). Keep
+    # intensity modifiers: the projection factor scales the rain/snow penalty
+    # by the condition, so collapsing "Heavy Rain" to "Rain" loses signal.
+    lowered = text.lower()
+    condition_phrases = (
+        ('thunderstorm', 'Thunderstorm'),
+        ('t-storm', 'Thunderstorm'),
+        ('thunder', 'Thunderstorm'),
+        ('heavy rain', 'Heavy Rain'),
+        ('heavy snow', 'Heavy Snow'),
+        ('light rain', 'Light Rain'),
+        ('light snow', 'Light Snow'),
+        ('rain shower', 'Showers'),
+        ('showers', 'Showers'),
+        ('shower', 'Showers'),
+        ('drizzle', 'Drizzle'),
+        ('snow', 'Snow'),
+        ('rain', 'Rain'),
+        ('fog', 'Fog'),
+        ('clear', 'Clear'),
+        ('cloud', 'Cloud'),
+        ('windy', 'Windy'),
+    )
+    for phrase, label in condition_phrases:
+        if phrase in lowered:
+            weather['condition'] = label
             break
 
     return weather if weather else None
@@ -258,8 +279,13 @@ def _merge_weather_forecasts(primary, supplemental):
                 'precipitation_chance',
             ):
                 value = forecast.get(field)
-                if value is not None and pd.notna(value):
-                    row[field] = value
+                if value is None or pd.isna(value):
+                    continue
+                # Do not erase a usable primary condition with an empty
+                # supplemental description.
+                if isinstance(value, str) and not value.strip():
+                    continue
+                row[field] = value
         merged.append(row)
     return pd.DataFrame(merged)
 
@@ -295,6 +321,20 @@ def get_weather_from_action_network():
         return pd.DataFrame()
 
 
+def _load_stale_weather(cache_file, reason):
+    """Return the last good weather snapshot when a refresh cannot produce data."""
+    if not os.path.isfile(cache_file):
+        return pd.DataFrame()
+    try:
+        df = pd.read_csv(cache_file)
+    except Exception:
+        return pd.DataFrame()
+    if df.empty:
+        return pd.DataFrame()
+    print(f"{reason}; using stale weather cache {cache_file}")
+    return df
+
+
 def get_nfl_weather(week=None, season=None, force_refresh=False):
     """
     Fetch weekly weather data and merge matching game-time forecasts from
@@ -316,15 +356,18 @@ def get_nfl_weather(week=None, season=None, force_refresh=False):
             week = 19  # Playoffs
 
     # Check cache first
-    cache_file = f"./ranking/weather_week{week}.csv"
+    cache_file = os.path.join(config.CACHE_FOLDER, f"weather_week{week}.csv")
     weather_cache_fresh = (
         os.path.isfile(cache_file)
         and time.time() - os.path.getmtime(cache_file)
         < config.WEATHER_CACHE_MAX_AGE_MINUTES * 60
     )
     if weather_cache_fresh and not force_refresh:
-        print(f"Returning cached weather data for week {week}")
-        return pd.read_csv(cache_file)
+        try:
+            print(f"Returning cached weather data for week {week}")
+            return pd.read_csv(cache_file)
+        except Exception as exc:
+            print(f"Cached weather data for week {week} is unreadable ({exc}); refreshing")
     if os.path.isfile(cache_file):
         print(f"Cached weather data for week {week} is stale; refreshing")
 
@@ -369,26 +412,27 @@ def get_nfl_weather(week=None, season=None, force_refresh=False):
         
         if df.empty:
             print("No weather data available from any source")
-            return pd.DataFrame()
+            return _load_stale_weather(cache_file, "weather refresh returned no data")
 
         # Cache the results
-        df.to_csv(cache_file, index=False)
+        config.atomic_write(cache_file, lambda path: df.to_csv(path, index=False))
         print(f"Saved weather data to {cache_file}")
 
         return df
 
-    except requests.RequestException as e:
+    except Exception as e:
         print(f"Error fetching from NFLWeather.com: {e}")
         # Try fallback source
         print("Attempting fallback source...")
         df = get_weather_from_action_network()
-        
+
         if not df.empty:
             # Cache the fallback results
-            df.to_csv(cache_file, index=False)
+            config.atomic_write(cache_file, lambda path: df.to_csv(path, index=False))
             print(f"Saved weather data to {cache_file}")
-        
-        return df
+            return df
+
+        return _load_stale_weather(cache_file, "weather refresh failed")
 
 
 def display_weather_summary(weather_df):
@@ -443,6 +487,7 @@ def display_weather_summary(weather_df):
             factor = combined_weather_factor(
                 info['wind'], info['temp'], info['precip'], pos,
                 config.WEATHER_MAX_ADJUSTMENT.get(pos),
+                condition=info['condition'],
             )
             if factor >= 1.02:
                 parts.append(f"{label}↑")
@@ -466,8 +511,9 @@ def display_weather_summary(weather_df):
 
     print("=" * 112)
     print("\nPosition Impact Legend (only teams with weather that shifts projections are shown):")
-    print("  Based on the exact projection factors: QB↓/WR↓ = passing penalized (rain/wind/cold),")
-    print("  RB↑ = running boosted (rain/wind), K↓ = kicking penalized, D↑ = defense boosted.")
+    print("  Based on the exact projection factors: QB↓/WR↓ = passing penalized (rain/wind/cold,")
+    print("  deeper in heavy rain or thunderstorms), RB↑ = running boosted (rain/wind), K↓ = kicking")
+    print("  penalized, D↑ = defense boosted.")
     print("  Neutral weather is omitted; dome/roofed games appear only when the raw forecast")
     print("  is severe (marked informational — no projection adjustment is applied).")
     print("=" * 112)

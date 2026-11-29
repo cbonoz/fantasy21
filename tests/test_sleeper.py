@@ -122,6 +122,9 @@ class TestProjectionFreshness:
         calls = []
 
         class Resp:
+            def raise_for_status(self):
+                pass
+
             def json(self):
                 return _projections()
 
@@ -130,3 +133,25 @@ class TestProjectionFreshness:
         )
         assert sleeper.get_projections(12) == _projections()
         assert calls
+
+    def test_corrupt_cache_triggers_a_refresh(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(sleeper.config, 'CACHE_FOLDER', str(tmp_path))
+        path = f"{tmp_path}/sleeper_week_12.json"
+        with open(path, 'w') as f:
+            f.write('{not valid json')
+
+        calls = []
+
+        class Resp:
+            def raise_for_status(self):
+                pass
+
+            def json(self):
+                return _projections()
+
+        monkeypatch.setattr(
+            sleeper.requests, 'get', lambda *a, **k: calls.append(1) or Resp()
+        )
+
+        assert sleeper.get_projections(12) == _projections()
+        assert calls, 'a corrupt cache should trigger a refresh'

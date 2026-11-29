@@ -14,10 +14,13 @@ def _odds_cache_is_fresh(path):
     return time.time() - os.path.getmtime(path) < max_age
 
 def get_metabet_spread(week, api_key='219f64094f67ed781035f5f7a08840fc'):
-    file_name = f"./spread/week_{week}.csv"
+    file_name = os.path.join(config.SPREAD_FOLDER, f"week_{week}.csv")
     if _odds_cache_is_fresh(file_name):
-        print('return cached data', f"week {week}")
-        return pd.read_csv(file_name)
+        try:
+            print('return cached data', f"week {week}")
+            return pd.read_csv(file_name)
+        except Exception as exc:
+            print(f'cached lines unreadable ({exc}); refreshing', f"week {week}")
     if os.path.isfile(file_name):
         print('stale cache; refreshing', f"week {week}")
     else:
@@ -42,7 +45,7 @@ def get_metabet_spread(week, api_key='219f64094f67ed781035f5f7a08840fc'):
     }
 
     try:
-        response = requests.request("GET", url, headers=headers, data=payload)
+        response = requests.request("GET", url, headers=headers, data=payload, timeout=20)
         data = response.json()
         results = []
         for game in data['results']:
@@ -59,11 +62,14 @@ def get_metabet_spread(week, api_key='219f64094f67ed781035f5f7a08840fc'):
         # A failed refresh should not wipe usable lines; fall back to the last
         # successful snapshot when one exists.
         if os.path.isfile(file_name):
-            print(f"odds refresh failed ({exc}); using stale lines", file_name)
-            return pd.read_csv(file_name)
+            try:
+                print(f"odds refresh failed ({exc}); using stale lines", file_name)
+                return pd.read_csv(file_name)
+            except Exception:
+                pass
         raise
     print(results)
     df = pd.DataFrame(results)
     if results:
-        df.to_csv(file_name)
+        config.atomic_write(file_name, lambda path: df.to_csv(path))
     return df

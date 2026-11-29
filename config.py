@@ -47,6 +47,7 @@ DATA_FOLDER = './data26'
 ACTIVE_FOLDER = './active'
 UPLOAD_FOLDER = './upload'
 CACHE_FOLDER = './ranking'
+SPREAD_FOLDER = './spread'
 CACHE_MAX_AGE_DAYS = 3
 WEATHER_CACHE_MAX_AGE_MINUTES = 30
 # Live betting lines move during the day, so odds are refreshed hourly instead
@@ -66,6 +67,10 @@ FANTASYPROS_USE_API = False
 # bot throttling. Force a refresh with FANTASYPROS_FORCE_REFRESH=1.
 FANTASYPROS_REUSE_CURRENT_WEEK_CACHE = True
 FANTASYPROS_MIN_CACHED_ENTRIES = 30
+# Even a substantial current-week cache is refreshed after this many hours, so
+# a Thursday scrape cannot keep serving a Sunday slate. Set 0 to reuse
+# indefinitely (the previous behavior).
+FANTASYPROS_MAX_REUSE_HOURS = 12
 # Space FantasyPros API requests to stay under the free tier's burst limiter
 # (a rapid burst of ~10 calls returned 403). Only used on a cache miss; a full
 # refresh makes one request per position.
@@ -85,6 +90,25 @@ def cache_is_fresh(path):
         return False
     return time.time() - os.path.getmtime(path) < CACHE_MAX_AGE_DAYS * 24 * 60 * 60
 
+
+def atomic_write(path, writer):
+    """Write a file via a sibling temp file, then atomically replace it.
+
+    A crash mid-write would otherwise leave a truncated cache that has to be
+    detected and repaired on the next run. `writer(tmp_path)` must fully write
+    and close the temp file.
+    """
+    tmp = f"{path}.tmp"
+    try:
+        writer(tmp)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
 # ============================================================
 # Season
 # ============================================================
@@ -98,7 +122,7 @@ SEASON_START = '09/13/2026'
 MAX_SALARY = 12900
 SALARY_MAX = 60000
 SALARY_MIN_OFFSET = 100
-SALARY_MIN_OFFSET_SINGLE = 200
+SALARY_MIN_OFFSET_SINGLE = 1000
 MIN_SALARY_CLASSIC = 5000
 MIN_SALARY_SINGLE = 2000
 MIN_QB_SALARY_CLASSIC = 6800
@@ -188,7 +212,7 @@ SHOWDOWN_UPSIDE_WEIGHT = 0.6
 SHOWDOWN_MAX_SCORE = 38.0
 # Single-game defaults to printing several diversified GPP entries. Override
 # with NUM_LINEUPS=<n> (or NUM_LINEUPS=1 to get only the single lineup).
-DEFAULT_SINGLE_LINEUPS = 6
+DEFAULT_SINGLE_LINEUPS = 8
 # Sneaky-upside detection: flags cheap players whose observed ceiling vaults
 # well above their current projection (low-rostered boom candidates).
 SHOWDOWN_SNEAKY_MAX_COST = 6000
@@ -277,6 +301,14 @@ WEATHER_MAX_ADJUSTMENT = {
     # FG%, especially with rain, so allow a larger total move than before.
     'K': 0.25,
     'D': 0.06,
+    # A QB's mean moves less than the passing-game ceiling in bad weather, and
+    # the implied team total already prices the scoring environment, so the
+    # compounded wind/temp/precip product is capped at 18%.
+    'QB': 0.18,
+    # Pass catchers lose both volume and efficiency, but bound the compounded
+    # storm penalty so a severe condition label cannot stack with wind/cold.
+    'WR': 0.28,
+    'TE': 0.28,
 }
 
 # Small, one-time penalty when a previously absent teammate returns and the
@@ -328,16 +360,18 @@ ALLOW_PLAYERS = [
 
 # These lists are generally ad-hoc and can be ignored by AI updates generally
 BANNED_CLASSIC = [
-    'DeMario Douglas', 'Adonai Mitchell', 'Brenton Strange',
+    'Jaxon Smith-Njigba', 'Joe Burrow',
+    'DeMario Douglas',  'Brenton Strange', 'Brian Thomas Jr.'
 ]
 
 BANNED_SINGLE = [
-    'Aaron Rodgers', 'Aaron Rodgers (MVP)', 'Bo Nix (MVP)',
+    'Aaron Rodgers', 'Aaron Rodgers (MVP)', 'Denver Broncos (MVP)'
+    #   'Denver Broncos (MVP)', 'Pittsburgh Steelers (MVP)', 'Evan Engram'
+    #  'Bo Nix (MVP)', 'Michael Pittman Jr.', 'Pittsburgh Steelers', 'Pat Bryant', 'Roman Wilson', 'Courtland Sutton',# 'Jaylen Warren'
 ]
 
 LOCKED = [
-    'James Cook III (MVP)', 'Mason Rudolph', "Trey McBride", 'Cam Skattebo',
-    # 'Tyler Bass'
+    # 'James Cook III (MVP)', 'Mason Rudolph', "Trey McBride", 'Cam Skattebo', 'Jonah Coleman (MVP)',
     # 'Saquon Barkley'
     # 'Emmett Johnson (MVP)', 'James Cook III', 'Ty Johnson', 'George Pickens',
     #  'Buffalo Bills'

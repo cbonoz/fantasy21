@@ -36,6 +36,15 @@ def _cache_path(name, week):
     return f"{config.CACHE_FOLDER}/{name}_week_{week}.csv"
 
 
+def _read_cache(path, low_memory=None):
+    """Read a cached CSV, returning None when it is missing or corrupt."""
+    kwargs = {} if low_memory is None else {'low_memory': low_memory}
+    try:
+        return pd.read_csv(path, **kwargs)
+    except Exception:
+        return None
+
+
 def get_weekly_player_stats(week, season=None):
     """Weekly player stats for the season, cached per week."""
     season = season or _season()
@@ -45,16 +54,33 @@ def get_weekly_player_stats(week, season=None):
     if (cached and os.path.isfile(cache_file)
             and cached[0] == os.path.getmtime(cache_file)):
         return cached[1]
+    df = None
     if config.cache_is_fresh(cache_file):
-        print('return cached data', f"nflverse week {week}")
-        df = pd.read_csv(cache_file, low_memory=False)
-    else:
+        df = _read_cache(cache_file, low_memory=False)
+        if df is None:
+            print(f'nflverse week {week} cache unreadable; refreshing')
+        else:
+            print('return cached data', f"nflverse week {week}")
+    if df is None:
         if os.path.isfile(cache_file):
             print('stale cache; refreshing', f"nflverse week {week}")
         url = f"{NFLVERSE_BASE}/stats_player/stats_player_week_{season}.csv"
         print('fetching data', url)
-        df = pd.read_csv(url, low_memory=False)
-        df.to_csv(cache_file, index=False)
+        try:
+            df = pd.read_csv(url, low_memory=False)
+        except Exception as exc:
+            # Keep the last good snapshot instead of crashing the whole run on
+            # a transient download failure.
+            stale = _read_cache(cache_file, low_memory=False)
+            if stale is not None:
+                print(f'nflverse week {week} refresh failed ({exc}); using stale cache')
+                df = stale
+            else:
+                raise
+        else:
+            config.atomic_write(
+                cache_file, lambda path: df.to_csv(path, index=False)
+            )
     _WEEKLY_STATS_MEMO[memo_key] = (os.path.getmtime(cache_file), df)
     return df
 
@@ -68,16 +94,31 @@ def get_snap_counts(week, season=None):
     if (cached and os.path.isfile(cache_file)
             and cached[0] == os.path.getmtime(cache_file)):
         return cached[1]
+    df = None
     if config.cache_is_fresh(cache_file):
-        print('return cached data', f"snap counts week {week}")
-        df = pd.read_csv(cache_file)
-    else:
+        df = _read_cache(cache_file)
+        if df is None:
+            print(f'snap counts week {week} cache unreadable; refreshing')
+        else:
+            print('return cached data', f"snap counts week {week}")
+    if df is None:
         if os.path.isfile(cache_file):
             print('stale cache; refreshing', f"snap counts week {week}")
         url = f"{NFLVERSE_BASE}/snap_counts/snap_counts_{season}.csv"
         print('fetching data', url)
-        df = pd.read_csv(url)
-        df.to_csv(cache_file, index=False)
+        try:
+            df = pd.read_csv(url)
+        except Exception as exc:
+            stale = _read_cache(cache_file)
+            if stale is not None:
+                print(f'snap counts week {week} refresh failed ({exc}); using stale cache')
+                df = stale
+            else:
+                raise
+        else:
+            config.atomic_write(
+                cache_file, lambda path: df.to_csv(path, index=False)
+            )
     _SNAP_COUNTS_MEMO[memo_key] = (os.path.getmtime(cache_file), df)
     return df
 

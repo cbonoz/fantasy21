@@ -152,82 +152,109 @@ def calculate_temperature_factor(temp, pos):
     return 1.0
 
 
-def calculate_precipitation_factor(precip_chance, pos):
+# Forecast condition -> precipitation intensity multiplier. A percentage
+# chance alone cannot distinguish a passing shower from a thunderstorm, so the
+# condition text scales the chance-based penalty. Specific phrases are checked
+# first; an unknown/missing condition returns 1.0 to fall back to chance-only.
+_CONDITION_SEVERITY = (
+    ('thunderstorm', 1.6),
+    ('t-storm', 1.6),
+    ('thunder', 1.6),
+    ('heavy rain', 1.4),
+    ('heavy snow', 1.4),
+    ('light rain', 0.6),
+    ('light snow', 0.6),
+    ('rain shower', 0.7),
+    ('showers', 0.7),
+    ('shower', 0.7),
+    ('drizzle', 0.6),
+    ('snow', 1.3),
+    ('rain', 1.0),
+    ('fog', 0.6),
+    # Only an explicit clear sky neutralizes a chance; clouds/wind stay
+    # neutral so the forecast percentage still drives the effect.
+    ('clear', 0.0),
+    ('cloud', 1.0),
+    ('windy', 1.0),
+)
+
+# Signed precipitation effect by position for the (25-49%, 50-74%, >=75%)
+# chance buckets. Positive = penalty, negative = boost. Under 25% is neutral.
+_PRECIP_EFFECT = {
+    'QB': (0.01, 0.04, 0.08),
+    'WR': (0.02, 0.06, 0.11),
+    'TE': (0.02, 0.06, 0.11),
+    'RB': (-0.01, -0.03, -0.04),
+    'K': (0.0, 0.03, 0.06),
+    'D': (0.0, -0.01, -0.02),
+    'MVP': (0.0, -0.01, -0.02),
+}
+
+# Cap the intensity-scaled precipitation effect so one severe label cannot
+# dominate the combined wind/temperature/precip product on its own.
+_PRECIP_EFFECT_CAP = {
+    'QB': 0.12,
+    'WR': 0.16,
+    'TE': 0.16,
+    'RB': 0.06,
+    'K': 0.12,
+    'D': 0.04,
+    'MVP': 0.04,
+}
+
+
+def _condition_severity(condition):
+    """Intensity multiplier implied by a forecast condition string."""
+    if condition is None:
+        return 1.0
+    text = str(condition).strip().lower()
+    if not text:
+        return 1.0
+    for phrase, severity in _CONDITION_SEVERITY:
+        if phrase in text:
+            return severity
+    return 1.0
+
+
+def calculate_precipitation_factor(precip_chance, pos, condition=None):
     """Precipitation adjustment factor by position.
 
-    Chance of precipitation alone does not indicate how much rain falls, so
-    use small, gradual adjustments rather than treating a moderate chance as
-    sustained heavy rain. RB/DST effects are similarly modest.
+    Chance of precipitation sets a modest base effect; the forecast condition
+    scales it for intensity (a thunderstorm and a passing shower at the same
+    percentage are not equal). RB/DST effects stay modest because the implied
+    team total already prices most of a bad-weather scoring environment.
     """
     precip_chance = _finite_float(precip_chance)
     if precip_chance is None or precip_chance < 5:
         return 1.0
+    effects = _PRECIP_EFFECT.get(pos)
+    if effects is None:
+        return 1.0
 
-    if pos == 'QB':
-        if precip_chance < 25:
-            return 1.0
-        elif precip_chance < 50:
-            return 0.99
-        elif precip_chance < 75:
-            return 0.96
-        else:
-            return 0.92
-    elif pos in ['WR', 'TE']:
-        if precip_chance < 25:
-            return 1.0
-        elif precip_chance < 50:
-            return 0.98
-        elif precip_chance < 75:
-            return 0.94
-        else:
-            return 0.89
-    elif pos == 'RB':
-        if precip_chance < 25:
-            return 1.0
-        elif precip_chance < 50:
-            return 1.01
-        elif precip_chance < 75:
-            return 1.03
-        else:
-            return 1.04
-    elif pos == 'K':
-        # A forecast chance is not rain intensity, so keep the standalone
-        # penalty modest; wind and cold are the better-supported kicker risks.
-        if precip_chance < 25:
-            return 1.0
-        elif precip_chance < 50:
-            return 1.0
-        elif precip_chance < 75:
-            return 0.97
-        else:
-            return 0.94
-    elif pos in ('D', 'MVP'):
-        # The implied team total already prices most of a bad-weather scoring
-        # environment; the direct DST edge is small (turnovers/sacks).
-        if precip_chance < 25:
-            return 1.0
-        elif precip_chance < 50:
-            return 1.0
-        elif precip_chance < 75:
-            return 1.01
-        else:
-            return 1.02
+    severity = _condition_severity(condition)
+    if severity <= 0 or precip_chance < 25:
+        return 1.0
 
-    return 1.0
+    index = 0 if precip_chance < 50 else 1 if precip_chance < 75 else 2
+    effect = effects[index] * severity
+    cap = _PRECIP_EFFECT_CAP.get(pos, 0.0)
+    effect = max(min(effect, cap), -cap)
+    return 1.0 - effect
 
 
 def combined_weather_factor(wind_speed, temp, precip_chance, pos,
-                            max_adjustment=None):
+                            max_adjustment=None, condition=None):
     """Multiply a position's weather factors, optionally bounding the total.
 
     Wind, temperature, and precipitation are correlated (storms are windy and
     cold snaps are gusty), so the product can overstate a single forecast.
+    `condition` scales the precipitation component by forecast intensity.
     `max_adjustment` caps the factor at 1 +/- that amount; pass None to leave
     the product unclamped.
     """
     factor = (calculate_wind_factor(wind_speed, pos)
               * calculate_temperature_factor(temp, pos)
-              * calculate_precipitation_factor(precip_chance, pos))
+              * calculate_precipitation_factor(precip_chance, pos, condition))
     max_adjustment = _finite_float(max_adjustment)
     if max_adjustment is None or max_adjustment < 0:
         return factor

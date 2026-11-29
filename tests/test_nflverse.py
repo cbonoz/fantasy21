@@ -1,3 +1,6 @@
+import os
+import time
+
 import pandas as pd
 import pytest
 
@@ -442,3 +445,69 @@ class TestInProcessCache:
         nflverse.get_snap_counts(12)
         nflverse.get_snap_counts(12)
         assert len(reads) == 1
+
+
+class TestNetworkResilience:
+    def test_stale_weekly_stats_survive_a_failed_refresh(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(nflverse.config, 'CACHE_FOLDER', str(tmp_path))
+        nflverse._WEEKLY_STATS_MEMO.clear()
+        path = f"{tmp_path}/nflverse_week_12.csv"
+        pd.DataFrame([
+            {'week': 1, 'player_display_name': 'Stale Player'},
+        ]).to_csv(path, index=False)
+        old = time.time() - (nflverse.config.CACHE_MAX_AGE_DAYS * 24 * 3600 + 60)
+        os.utime(path, (old, old))
+
+        real_read = pd.read_csv
+
+        def fake_read(source, *args, **kwargs):
+            if isinstance(source, str) and source.startswith('http'):
+                raise RuntimeError('network down')
+            return real_read(source, *args, **kwargs)
+
+        monkeypatch.setattr(nflverse.pd, 'read_csv', fake_read)
+
+        df = nflverse.get_weekly_player_stats(12)
+        assert list(df['player_display_name']) == ['Stale Player']
+
+    def test_stale_snap_counts_survive_a_failed_refresh(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(nflverse.config, 'CACHE_FOLDER', str(tmp_path))
+        nflverse._SNAP_COUNTS_MEMO.clear()
+        path = f"{tmp_path}/snap_counts_week_12.csv"
+        pd.DataFrame([{'week': 1, 'player': 'Stale Player'}]).to_csv(
+            path, index=False)
+        old = time.time() - (nflverse.config.CACHE_MAX_AGE_DAYS * 24 * 3600 + 60)
+        os.utime(path, (old, old))
+
+        real_read = pd.read_csv
+
+        def fake_read(source, *args, **kwargs):
+            if isinstance(source, str) and source.startswith('http'):
+                raise RuntimeError('network down')
+            return real_read(source, *args, **kwargs)
+
+        monkeypatch.setattr(nflverse.pd, 'read_csv', fake_read)
+
+        df = nflverse.get_snap_counts(12)
+        assert list(df['player']) == ['Stale Player']
+
+    def test_corrupt_cache_triggers_a_refresh(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(nflverse.config, 'CACHE_FOLDER', str(tmp_path))
+        nflverse._WEEKLY_STATS_MEMO.clear()
+        path = f"{tmp_path}/nflverse_week_12.csv"
+        open(path, 'w').close()  # empty file => pandas EmptyDataError
+
+        real_read = pd.read_csv
+        calls = []
+
+        def fake_read(source, *args, **kwargs):
+            if isinstance(source, str) and source.startswith('http'):
+                calls.append(source)
+                return pd.DataFrame([{'week': 1, 'player_display_name': 'Fresh'}])
+            return real_read(source, *args, **kwargs)
+
+        monkeypatch.setattr(nflverse.pd, 'read_csv', fake_read)
+
+        df = nflverse.get_weekly_player_stats(12)
+        assert calls, 'a corrupt cache should trigger a download'
+        assert list(df['player_display_name']) == ['Fresh']

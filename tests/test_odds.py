@@ -80,3 +80,22 @@ class TestSpreadFreshness:
         result = odds.get_metabet_spread(12)
 
         assert result.empty
+
+    def test_corrupt_cache_triggers_a_refresh(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        os.makedirs('spread')
+        open('spread/week_12.csv', 'w').close()
+
+        class Resp:
+            def json(self):
+                return _payload()
+
+        calls = []
+        monkeypatch.setattr(
+            odds.requests, 'request', lambda *a, **k: calls.append(1) or Resp()
+        )
+
+        result = odds.get_metabet_spread(12)
+
+        assert calls, 'a corrupt cache should trigger a refresh'
+        assert result.iloc[0]['AwayTeam'] == 'KC'
