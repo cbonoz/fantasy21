@@ -90,6 +90,16 @@ class TestWeatherParsing:
         assert weather.iloc[0]['precipitation_chance'] == 60
         assert weather.iloc[0]['wind_speed'] == 10
 
+    def test_drops_rows_with_non_team_labels(self):
+        html = '''
+        <div class="container-game-box">
+          <div class="game-box">13 @ 26 64 °F Clear 0 mph south</div>
+          <div class="game-box">Saints @ Bengals 82% 49 °F Rain 9 mph SSE</div>
+        </div>
+        '''
+        weather = parse_weather_data(html)
+        assert weather['matchup'].tolist() == ['Saints@Bengals']
+
     def test_preserves_rain_and_snow_intensity_modifiers(self):
         cases = {
             'Heavy Rain': 'Heavy Rain',

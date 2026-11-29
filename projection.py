@@ -38,20 +38,20 @@ def calculate_wind_factor(wind_speed, pos):
         if wind_speed < 10:
             return 1.0
         elif wind_speed < 15:
-            return 0.95
+            return 0.94
         elif wind_speed < 20:
-            return 0.90
+            return 0.88
         else:
-            return 0.82
+            return 0.79
     elif pos == 'TE':
         if wind_speed < 10:
             return 1.0
         elif wind_speed < 15:
-            return 0.97
+            return 0.96
         elif wind_speed < 20:
-            return 0.92
+            return 0.90
         else:
-            return 0.85
+            return 0.82
     elif pos == 'RB':
         if wind_speed < 10:
             return 1.0
@@ -181,9 +181,9 @@ _CONDITION_SEVERITY = (
 # Signed precipitation effect by position for the (25-49%, 50-74%, >=75%)
 # chance buckets. Positive = penalty, negative = boost. Under 25% is neutral.
 _PRECIP_EFFECT = {
-    'QB': (0.01, 0.04, 0.08),
-    'WR': (0.02, 0.06, 0.11),
-    'TE': (0.02, 0.06, 0.11),
+    'QB': (0.01, 0.05, 0.10),
+    'WR': (0.03, 0.08, 0.14),
+    'TE': (0.03, 0.08, 0.14),
     'RB': (-0.01, -0.03, -0.04),
     'K': (0.0, 0.03, 0.06),
     'D': (0.0, -0.01, -0.02),
@@ -504,16 +504,25 @@ def compute_kicker_total_bonus(team_total, average_total, weight=0.10, max_bonus
     return max(min(deviation * weight, max_bonus), -max_bonus)
 
 
-def adjust_ceiling_for_weather(ceiling, weather_factor, max_adjustment=0.40):
-    """Apply a bounded positional weather factor to an empirical ceiling."""
+def adjust_ceiling_for_weather(ceiling, weather_factor, max_adjustment=0.40,
+                               downside_exponent=1.0):
+    """Apply a bounded positional weather factor to an empirical ceiling.
+
+    Bad weather compresses explosive upside more than the median, so a
+    downside factor can be raised to a power > 1. Good-weather boosts are left
+    unchanged.
+    """
     ceiling = _finite_float(ceiling)
     weather_factor = _finite_float(weather_factor)
     max_adjustment = _finite_float(max_adjustment)
+    downside_exponent = _finite_float(downside_exponent)
     if ceiling is None:
         return None
     if weather_factor is None or max_adjustment is None or max_adjustment < 0:
         return ceiling
     factor = max(min(weather_factor, 1.0 + max_adjustment), 1.0 - max_adjustment)
+    if factor < 1.0 and downside_exponent is not None and downside_exponent > 0:
+        factor = factor ** downside_exponent
     return ceiling * factor
 
 
@@ -637,8 +646,13 @@ def compute_qb_health_drop(primary_projection, primary_unavailability,
 
 def compute_qb_pass_catcher_penalty(qb_projection_drop, player_projection,
                                     sensitivity=0.15, projection_scale=15.0,
-                                    max_penalty=1.25):
-    """Bounded WR/TE deduction from an expected QB-quality drop."""
+                                    max_penalty=1.25, max_penalty_rate=None):
+    """Bounded WR/TE deduction from an expected QB-quality drop.
+
+    `max_penalty_rate` optionally caps the loss as a fraction of the player's
+    own projection, so a large QB downgrade scales with player value instead
+    of hitting every pass catcher with the same flat ceiling.
+    """
     qb_projection_drop = _finite_float(qb_projection_drop)
     player_projection = _finite_float(player_projection)
     sensitivity = _finite_float(sensitivity)
@@ -651,7 +665,49 @@ def compute_qb_pass_catcher_penalty(qb_projection_drop, player_projection,
         return 0.0
     penalty = max(qb_projection_drop, 0.0) * max(player_projection, 0.0)
     penalty *= sensitivity / projection_scale
-    return min(penalty, max_penalty)
+    cap = max_penalty
+    rate = _finite_float(max_penalty_rate)
+    if rate is not None and rate > 0:
+        cap = min(cap, max(player_projection, 0.0) * rate)
+    return min(penalty, cap)
+
+
+def compute_rb_qb_out_adjustment(qb_projection_drop, player_projection,
+                                 receiving_share,
+                                 volume_per_drop=0.10,
+                                 max_volume_bonus=1.5,
+                                 receiving_multiplier=1.0,
+                                 max_penalty=3.0,
+                                 projection_scale=15.0):
+    """Net RB adjustment when the team's starting QB is unavailable.
+
+    Losing the starter creates extra carries (a small, capped bonus) but also
+    removes check-downs and red-zone trips. The receiving loss scales with the
+    RB's target share and the size of the QB downgrade, so a pass-catching back
+    nets negative while an early-down back can net slightly positive.
+    """
+    qb_drop = _finite_float(qb_projection_drop)
+    player_projection = _finite_float(player_projection)
+    share = _finite_float(receiving_share)
+    volume_per_drop = _finite_float(volume_per_drop)
+    max_volume_bonus = _finite_float(max_volume_bonus)
+    receiving_multiplier = _finite_float(receiving_multiplier)
+    max_penalty = _finite_float(max_penalty)
+    projection_scale = _finite_float(projection_scale)
+    if (qb_drop is None or player_projection is None or share is None
+            or volume_per_drop is None or max_volume_bonus is None
+            or receiving_multiplier is None or max_penalty is None
+            or projection_scale is None or projection_scale <= 0
+            or qb_drop <= 0 or player_projection <= 0):
+        return 0.0
+    share = min(max(share, 0.0), 1.0)
+    scale = qb_drop * player_projection / projection_scale
+    volume = min(max(volume_per_drop, 0.0) * qb_drop, max(max_volume_bonus, 0.0))
+    receiving = min(
+        max(receiving_multiplier, 0.0) * scale * share,
+        max(max_penalty, 0.0),
+    )
+    return volume - receiving
 
 
 def compute_wr_injury_bonus(pool, production_share, qb_multiplier=1.0,

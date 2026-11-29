@@ -174,10 +174,21 @@ INJURY_QB_QUALITY_MAX = 1.15
 # exist without a reliable status code, treat that as lower-probability risk;
 # scale/cap the penalty because consensus projections may already price it in.
 QB_UNSPECIFIED_INJURY_WEIGHT = 0.25
-QB_PASS_CATCHER_SENSITIVITY = 0.15
+# Pass-catcher loss from an expected QB drop: ~2% of the player's projection
+# per point of QB drop (0.30 / 15), capped at both a flat value and a share of
+# the player's own projection so a big downgrade scales with player value.
+QB_PASS_CATCHER_SENSITIVITY = 0.30
 QB_PASS_CATCHER_PROJECTION_SCALE = 15.0
-QB_PASS_CATCHER_MAX_PENALTY = 1.25
+QB_PASS_CATCHER_MAX_PENALTY = 3.0
+QB_PASS_CATCHER_MAX_PENALTY_RATE = 0.20
 QB_PASS_CATCHER_CEILING_WEIGHT = 0.75
+# RB own-QB-out adjustment. Extra carries are a small capped bonus; lost
+# receiving work scales with the RB's target share and the QB drop. Net is
+# positive for early-down backs and negative for pass-catching backs.
+RB_QB_OUT_VOLUME_PER_DROP = 0.10
+RB_QB_OUT_MAX_VOLUME_BONUS = 1.5
+RB_QB_OUT_RECEIVING_MULTIPLIER = 2.0
+RB_QB_OUT_MAX_PENALTY = 3.0
 # History/ceiling smoothing: recent games decay exponentially in history.
 HISTORY_RECENCY_DECAY = 0.8
 # Full-slate form signal: compare a player's last few appearances' median
@@ -243,7 +254,8 @@ MAX_SAME_TEAM_WR_TE_OVERLAP_PENALTY = 1.25
 SMALL_SLATE_STACK_RULES_MAX_GAMES = 4
 # Bonus when a team's starting QB is out. Full value to defenses/MVPs facing
 # the injured QB (backup-QB matchups are a strong DST edge); half to skill
-# players (game-script benefit); RBs get full when their OWN QB is out.
+# players (game-script benefit). RBs use the role-based RB_QB_OUT_* adjustment
+# below instead of a flat bonus: extra carries help, lost receiving work hurts.
 INJURED_QB_BONUS = 2.5
 # WR-injury pool is based on the injured players' typical production and
 # distributed across active pass catchers by recent target share.
@@ -296,6 +308,10 @@ FPA_CACHE_VERSION = 2
 # the clearest weather case (wind/cold), but a 30% haircut from compounding is
 # too steep; most of a defense's bad-weather edge is already in the implied
 # team total, so its direct boost stays small.
+# Bad weather compresses a player's explosive ceiling more than the median,
+# so the downside weather factor is raised to this power for ceilings only.
+WEATHER_CEILING_DOWNSIDE_EXPONENT = 1.5
+
 WEATHER_MAX_ADJUSTMENT = {
     # Wind is the best-supported kicker effect: 20+ mph cuts long attempts and
     # FG%, especially with rain, so allow a larger total move than before.
@@ -360,8 +376,9 @@ ALLOW_PLAYERS = [
 
 # These lists are generally ad-hoc and can be ignored by AI updates generally
 BANNED_CLASSIC = [
-    'Jaxon Smith-Njigba',  "Ja'Marr Chase", "Christian McCaffrey", "Chuba Hubbard",
-    'DeMario Douglas',  'Brenton Strange', 'Minnesota Vikings'
+    'Joe Burrow'
+    # 'Jaxon Smith-Njigba', "Ja'Marr Chase", "Christian McCaffrey", "Chuba Hubbard",
+    # 'DeMario Douglas',  'Brenton Strange', 'Minnesota Vikings', 'Joe Burrow'
 ]
 
 BANNED_SINGLE = [

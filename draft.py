@@ -34,6 +34,7 @@ from projection import (
     compute_role_competition_penalty,
     compute_qb_health_drop,
     compute_qb_pass_catcher_penalty,
+    compute_rb_qb_out_adjustment,
     allocate_vacated_role_bonus,
     adjust_ceiling_for_role_change,
     adjust_ceiling_for_weather,
@@ -791,6 +792,34 @@ def calculate_fpa_bonus(p, opponent):
     return (float(allowed) - baseline) * config.FPA_WEIGHT
 
 
+def calculate_rb_qb_out_adjustment(p):
+    """Net RB effect of losing the team's starting QB.
+
+    Extra carries are a small capped bonus; the receiving work lost scales with
+    the RB's target share and the QB drop, so pass-catching backs net negative.
+    """
+    team = normalize_team_abbr(p.team)
+    qb_drop = qb_health_drop_by_team.get(team, 0.0)
+    if qb_drop <= 0:
+        return 0.0
+    base_proj = float(p.kv_store.get('base_proj') or p.proj or 0.0)
+    share = pass_catcher_base_shares.get(p.team, {}).get(p.name, 0.0)
+    adjustment = compute_rb_qb_out_adjustment(
+        qb_drop,
+        base_proj,
+        share,
+        config.RB_QB_OUT_VOLUME_PER_DROP,
+        config.RB_QB_OUT_MAX_VOLUME_BONUS,
+        config.RB_QB_OUT_RECEIVING_MULTIPLIER,
+        config.RB_QB_OUT_MAX_PENALTY,
+        config.QB_PASS_CATCHER_PROJECTION_SCALE,
+    )
+    if adjustment:
+        p.kv_store['qb_out_rb_adjustment'] = adjustment
+        p.kv_store['qb_status_projection_drop'] = qb_drop
+    return adjustment
+
+
 def calculate_injury_bonuses(p, opponent):
     """All injury-related bonuses."""
     bonuses = 0
@@ -827,9 +856,12 @@ def calculate_injury_bonuses(p, opponent):
         role_adjustment += workload_bonus
         if workload_bonus > 0:
             p.kv_store['vacated_workload_bonus'] = workload_bonus
-    if p.pos == 'RB' and injured_qb.get(p.team, False):
-        bonuses += INJURED_QB_BONUS
-        role_adjustment += INJURED_QB_BONUS
+    if p.pos == 'RB':
+        rb_qb_out = calculate_rb_qb_out_adjustment(p)
+        if rb_qb_out:
+            bonuses += rb_qb_out
+            if rb_qb_out > 0:
+                role_adjustment += rb_qb_out
     if role_adjustment > 0:
         p.kv_store['role_adjustment'] = role_adjustment
     return bonuses
@@ -903,6 +935,7 @@ def calculate_qb_pass_catcher_adjustment(p):
         config.QB_PASS_CATCHER_SENSITIVITY,
         config.QB_PASS_CATCHER_PROJECTION_SCALE,
         config.QB_PASS_CATCHER_MAX_PENALTY,
+        config.QB_PASS_CATCHER_MAX_PENALTY_RATE,
     )
     if penalty:
         p.kv_store['qb_status_penalty'] = penalty
@@ -1212,7 +1245,8 @@ if upside_weight > 0:
             if surplus is None:
                 continue
             weathered_surplus = adjust_ceiling_for_weather(
-                surplus, ceiling_weather_factor, config.MAX_WEATHER_BONUS
+                surplus, ceiling_weather_factor, config.MAX_WEATHER_BONUS,
+                config.WEATHER_CEILING_DOWNSIDE_EXPONENT,
             )
             base = p.kv_store.get('base_proj') or p.proj
             def_ceiling_cap = min(config.MAX_SCORE, base * config.MAX_DEF_MULTIPLIER)
@@ -1222,7 +1256,8 @@ if upside_weight > 0:
             if not ceiling:
                 continue
             ceiling = adjust_ceiling_for_weather(
-                ceiling, ceiling_weather_factor, config.MAX_WEATHER_BONUS
+                ceiling, ceiling_weather_factor, config.MAX_WEATHER_BONUS,
+                config.WEATHER_CEILING_DOWNSIDE_EXPONENT,
             )
             if p.pos == 'K':
                 ceiling += p.kv_store.get('kicker_total_bonus', 0.0)

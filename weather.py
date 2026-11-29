@@ -26,6 +26,19 @@ team_name_to_abbr = {
     'Washington': 'WAS',
 }
 
+_VALID_TEAM_ABBRS = set(NFL_TEAM_MAP.values())
+
+
+def _valid_weather_team(team):
+    """True when a parsed team label resolves to a known NFL abbreviation."""
+    name = str(team).strip()
+    if not name:
+        return False
+    abbr = team_name_to_abbr.get(
+        name, NFL_TEAM_MAP.get(name, normalize_team_abbr(name))
+    )
+    return abbr in _VALID_TEAM_ABBRS
+
 
 def _optional_round(value, scale=1):
     """Round a weather value, preserving missing data instead of inventing 0."""
@@ -101,7 +114,14 @@ def parse_weather_data(html_content):
                 games.append(game_data)
                 seen_matchups.add(game_data['matchup'])
 
-    return pd.DataFrame(games) if games else pd.DataFrame()
+    if not games:
+        return pd.DataFrame()
+    weather = pd.DataFrame(games)
+    valid = (
+        weather['away_team'].map(_valid_weather_team)
+        & weather['home_team'].map(_valid_weather_team)
+    )
+    return weather.loc[valid].reset_index(drop=True)
 
 
 def parse_game_section(div):
@@ -369,7 +389,10 @@ def get_nfl_weather(week=None, season=None, force_refresh=False):
         except Exception as exc:
             print(f"Cached weather data for week {week} is unreadable ({exc}); refreshing")
     if os.path.isfile(cache_file):
-        print(f"Cached weather data for week {week} is stale; refreshing")
+        if force_refresh:
+            print(f"Forcing weather refresh for week {week}")
+        elif not weather_cache_fresh:
+            print(f"Cached weather data for week {week} is stale; refreshing")
 
     # Construct URL based on week
     if week <= 18:

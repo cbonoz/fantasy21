@@ -14,6 +14,7 @@ from projection import (
     compute_recent_form_adjustment,
     compute_qb_health_drop,
     compute_qb_pass_catcher_penalty,
+    compute_rb_qb_out_adjustment,
     allocate_vacated_role_bonus,
     adjust_ceiling_for_role_change,
     adjust_ceiling_for_weather,
@@ -48,6 +49,10 @@ class TestWindFactor:
 
     def test_wr_penalized_more_than_qb_at_extreme(self):
         assert calculate_wind_factor(25, 'WR') < calculate_wind_factor(25, 'QB')
+
+    def test_wr_wind_penalty_deepens_with_speed(self):
+        assert calculate_wind_factor(12, 'WR') == pytest.approx(0.94)
+        assert calculate_wind_factor(17, 'WR') == pytest.approx(0.88)
 
     def test_unknown_position_neutral(self):
         assert calculate_wind_factor(15, 'NOT_A_POS') == 1.0
@@ -89,7 +94,10 @@ class TestPrecipitationFactor:
         assert calculate_precipitation_factor(80, 'RB') > 1.0
 
     def test_moderate_chance_alone_causes_only_small_passing_penalty(self):
-        assert calculate_precipitation_factor(43, 'WR') == pytest.approx(0.98)
+        assert calculate_precipitation_factor(43, 'WR') == pytest.approx(0.97)
+
+    def test_heavy_rain_hits_pass_catchers_harder(self):
+        assert calculate_precipitation_factor(80, 'WR') == pytest.approx(0.86)
 
     def test_kicker_and_defense_precip_stay_modest(self):
         # A forecast chance alone stays modest; the combined cap handles the
@@ -100,24 +108,25 @@ class TestPrecipitationFactor:
         assert calculate_precipitation_factor(43, 'D') == 1.0
 
     def test_condition_intensity_scales_beyond_the_chance(self):
-        # The live feed labels 69% rain as "Rain"; keep the old 0.96 there.
-        assert calculate_precipitation_factor(69, 'QB', 'Rain') == pytest.approx(0.96)
+        # The live feed labels 69% rain as "Rain".
+        assert calculate_precipitation_factor(69, 'QB', 'Rain') == pytest.approx(0.95)
         # The same chance during a thunderstorm is a deeper penalty.
-        assert calculate_precipitation_factor(69, 'QB', 'Thunderstorm') == pytest.approx(0.936)
-        assert calculate_precipitation_factor(85, 'QB', 'Heavy Rain') == pytest.approx(0.888)
+        assert calculate_precipitation_factor(69, 'QB', 'Thunderstorm') == pytest.approx(0.92)
+        # Heavy rain at 85% would be 0.14, but the QB precip cap holds it at 0.12.
+        assert calculate_precipitation_factor(85, 'QB', 'Heavy Rain') == pytest.approx(0.88)
 
     def test_missing_or_clear_condition_falls_back_sanely(self):
         # No condition preserves the chance-only behavior.
-        assert calculate_precipitation_factor(80, 'QB') == pytest.approx(0.92)
-        assert calculate_precipitation_factor(80, 'QB', None) == pytest.approx(0.92)
-        assert calculate_precipitation_factor(80, 'QB', float('nan')) == pytest.approx(0.92)
+        assert calculate_precipitation_factor(80, 'QB') == pytest.approx(0.90)
+        assert calculate_precipitation_factor(80, 'QB', None) == pytest.approx(0.90)
+        assert calculate_precipitation_factor(80, 'QB', float('nan')) == pytest.approx(0.90)
         # An explicit clear sky overrides a stray percentage, while clouds
         # stay neutral so a high chance still drives the penalty.
         assert calculate_precipitation_factor(80, 'QB', 'Clear') == 1.0
-        assert calculate_precipitation_factor(80, 'QB', 'Mostly Cloudy') == pytest.approx(0.92)
+        assert calculate_precipitation_factor(80, 'QB', 'Mostly Cloudy') == pytest.approx(0.90)
 
     def test_intensity_effect_is_capped(self):
-        # 0.08 * 1.6 would be 0.128; the QB precip cap holds it at 0.12.
+        # 0.10 * 1.6 would be 0.16; the QB precip cap holds it at 0.12.
         assert calculate_precipitation_factor(100, 'QB', 'Thunderstorm') == pytest.approx(0.88)
 
 
@@ -152,12 +161,12 @@ class TestCombinedWeatherFactor:
         rain = combined_weather_factor(15, 45, 85, 'QB', None, condition='Rain')
         storm = combined_weather_factor(15, 45, 85, 'QB', None, condition='Thunderstorm')
         assert storm < rain
-        assert storm / rain == pytest.approx(0.88 / 0.92)
+        assert storm / rain == pytest.approx(0.88 / 0.90)
 
     def test_plain_rain_keeps_the_live_burrow_factor(self):
-        # Saints@Bengals week 12: 50 F, 11 mph, 69% "Rain" -> 0.922.
+        # Saints@Bengals week 12: 50 F, 11 mph, 69% "Rain" -> 0.912.
         assert (combined_weather_factor(11, 50, 69, 'QB', 0.18, condition='Rain')
-                == pytest.approx(0.922, abs=0.001))
+                == pytest.approx(0.912, abs=0.001))
 
     def test_qb_cap_bounds_a_severe_compounded_penalty(self):
         uncapped = combined_weather_factor(15, 45, 85, 'QB', None, condition='Thunderstorm')
@@ -237,6 +246,12 @@ class TestRoleAdjustments:
         assert adjust_ceiling_for_weather(10.0, 0.9) == pytest.approx(9.0)
         assert adjust_ceiling_for_weather(10.0, None) == pytest.approx(10.0)
         assert adjust_ceiling_for_weather(10.0, 2.0) == pytest.approx(14.0)
+
+    def test_weather_downside_exponent_compresses_bad_weather_ceiling(self):
+        assert (adjust_ceiling_for_weather(10.0, 0.9, 0.4, 1.5)
+                == pytest.approx(10.0 * 0.9 ** 1.5))
+        # Good-weather boosts are not amplified.
+        assert adjust_ceiling_for_weather(10.0, 1.1, 0.4, 1.5) == pytest.approx(11.0)
 
     def test_same_team_wr_penalty_only_applies_to_actual_lineup_overlap(self):
         assert compute_same_team_wr_overlap_penalty({'PHI': 1, 'WAS': 1}) == 0
@@ -452,6 +467,30 @@ class TestQbHealthAdjustments:
         assert compute_qb_pass_catcher_penalty(4, 20) == pytest.approx(0.8)
         assert compute_qb_pass_catcher_penalty(30, 30) == pytest.approx(1.25)
         assert compute_qb_pass_catcher_penalty(None, 20) == 0.0
+
+    def test_pass_catcher_rate_cap_scales_with_player_value(self):
+        # 11 * 18 * 0.30/15 = 3.96; the flat 3.0 cap still binds.
+        assert compute_qb_pass_catcher_penalty(
+            11, 18, 0.30, 15.0, 3.0, 0.20) == pytest.approx(3.0)
+        # A smaller player is bounded by the 20% rate cap instead.
+        assert compute_qb_pass_catcher_penalty(
+            11, 5, 0.30, 15.0, 3.0, 0.20) == pytest.approx(1.0)
+
+
+class TestRbQbOutAdjustment:
+    def test_pass_catching_back_nets_negative(self):
+        assert compute_rb_qb_out_adjustment(11, 18, 0.20) < 0
+
+    def test_early_down_back_nets_positive(self):
+        assert compute_rb_qb_out_adjustment(11, 10, 0.02) > 0
+
+    def test_zero_drop_or_missing_inputs_are_neutral(self):
+        assert compute_rb_qb_out_adjustment(0, 18, 0.2) == 0.0
+        assert compute_rb_qb_out_adjustment(None, 18, 0.2) == 0.0
+        assert compute_rb_qb_out_adjustment(11, None, 0.2) == 0.0
+
+    def test_adjustment_is_bounded_by_the_configured_caps(self):
+        assert compute_rb_qb_out_adjustment(100, 30, 1.0) == pytest.approx(-1.5)
 
 
 class TestWrInjuryBonus:
